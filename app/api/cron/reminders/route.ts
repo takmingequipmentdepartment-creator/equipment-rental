@@ -96,8 +96,9 @@ export async function GET(request: Request) {
       }
     }
 
-    // 2. 彙整發送 Discord 通知給管理員
-    const webhookUrl = process.env.DISCORD_WEBHOOK_URL;
+    // 2. 彙整發送 Discord 通知給管理員 (改用逾期專屬的 Webhook)
+    const webhookUrl = process.env.DISCORD_WEBHOOK_URL_OVERDUE; // ★ 修改在這裡
+    
     if (webhookUrl) {
       const fields: Array<{ name: string; value: string; inline: boolean }> = [];
 

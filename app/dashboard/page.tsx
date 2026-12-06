@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { supabase } from '../../utils/supabase';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import * as XLSX from 'xlsx'; // 引入匯出 Excel 套件
+import * as XLSX from 'xlsx';
 
 interface RentalRequest {
   id: string;
@@ -37,6 +37,10 @@ export default function DashboardPage() {
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [logsLoading, setLogsLoading] = useState(false);
 
+  // --- 分頁狀態 ---
+  const [currentPage, setCurrentPage] = useState(1);
+  const [rowsPerPage, setRowsPerPage] = useState(10);
+
   const router = useRouter();
 
   const fetchRequests = async () => {
@@ -61,6 +65,14 @@ export default function DashboardPage() {
     if (savedName) setReviewerName(savedName);
     fetchRequests();
   }, []);
+
+  // 當資料總數改變時，確保頁碼不會超出範圍
+  const totalPages = Math.ceil(requests.length / rowsPerPage) || 1;
+  useEffect(() => {
+    if (currentPage > totalPages) {
+      setCurrentPage(totalPages);
+    }
+  }, [requests.length, rowsPerPage, totalPages, currentPage]);
 
   const handleReviewerNameChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const name = e.target.value;
@@ -93,7 +105,6 @@ export default function DashboardPage() {
 
     if (!confirm(`確定要將此申請單標記為「${newStatus}」嗎？\n(操作人將記錄為：${reviewerName})`)) return;
 
-    // 1. 只更新訂單狀態 (資料庫 Trigger 會自動在背後寫入 audit_logs，不用再手動 insert)
     const { error: updateError } = await supabase
       .from('rental_requests')
       .update({
@@ -107,7 +118,6 @@ export default function DashboardPage() {
       return;
     }
 
-    // 2. 如果是駁回或歸還，加回庫存
     if (newStatus === '駁回' || newStatus === '已歸還') {
       const equipmentArray = request.equipment_name.split(', ').map((name) => name.trim());
       for (const eqStr of equipmentArray) {
@@ -131,7 +141,6 @@ export default function DashboardPage() {
       }
     }
 
-    // 3. 寄送通知信給借用人
     try {
       const emailRes = await fetch('/api/send-email', {
         method: 'POST',
@@ -154,26 +163,29 @@ export default function DashboardPage() {
       console.error('網路錯誤:', err);
     }
 
-    // 4. 重新整理畫面資料
     fetchRequests();
 
     if (selectedRequest) {
       setSelectedRequest({ ...request, status: newStatus, reviewed_by: reviewerName });
-      // 稍微延遲一下再抓取 log，確保資料庫 Trigger 已經寫入完成
       setTimeout(() => fetchAuditLogs(request.id), 500);
     }
   };
 
-  // 匯出 Excel 處理函式
   const handleExportExcel = () => {
     if (requests.length === 0) {
       alert('目前沒有資料可以匯出');
       return;
     }
 
-    // 整理並翻譯欄位，讓匯出的 Excel 標題是全中文
+    // 匯出功能維持讀取「全部 requests」，不會只匯出單頁資料
     const exportData = requests.map(req => ({
-      '申請時間': new Date(req.created_at).toLocaleString('zh-TW'),
+      '申請時間': new Date(req.created_at).toLocaleString('zh-TW', {
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+      }),
       '活動名稱': req.activity_name || '未填寫',
       '申請單位': req.department || '未填寫',
       '申請人': req.student_name,
@@ -186,17 +198,14 @@ export default function DashboardPage() {
       '處理的管理員': req.reviewed_by || '無'
     }));
 
-    // 建立 Excel 活頁簿與工作表
     const worksheet = XLSX.utils.json_to_sheet(exportData);
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, worksheet, '借用紀錄');
 
-    // 觸發下載 (檔名會自動加上今天的日期)
     const today = new Date().toISOString().split('T')[0];
     XLSX.writeFile(workbook, `設備部借用紀錄_${today}.xlsx`);
   };
 
-  // 極簡狀態小圓點
   const getStatusDot = (status: string) => {
     if (status === '審核中') return 'bg-amber-500';
     if (status === '已借出') return 'bg-zinc-900 dark:bg-zinc-100';
@@ -212,18 +221,22 @@ export default function DashboardPage() {
     );
   }
 
+  // --- 計算當前頁面應該顯示的資料 ---
+  const paginatedRequests = requests.slice(
+    (currentPage - 1) * rowsPerPage,
+    currentPage * rowsPerPage
+  );
+
   return (
     <div className="min-h-screen bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 px-4 py-10 sm:px-8 transition-colors">
       <div className="max-w-6xl mx-auto">
 
-        {/* 頁首 */}
         <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center mb-8 pb-6 border-b border-zinc-200 dark:border-zinc-800 gap-4">
           <div>
             <h1 className="text-2xl font-semibold tracking-tight">審核後台</h1>
             <p className="text-sm text-zinc-500 dark:text-zinc-400 mt-1">管理借用申請單與歸還紀錄</p>
           </div>
-
-          {/* 按鈕區塊：加入匯出 Excel 按鈕 */}
+          
           <div className="flex items-center gap-3">
             <button
               onClick={handleExportExcel}
@@ -240,7 +253,6 @@ export default function DashboardPage() {
           </div>
         </div>
 
-        {/* 審核人員欄位 */}
         <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-4 mb-6 rounded-lg flex flex-col sm:flex-row items-start sm:items-center gap-3">
           <label className="text-xs font-medium text-zinc-600 dark:text-zinc-400 whitespace-nowrap">
             當前審核人員
@@ -257,57 +269,104 @@ export default function DashboardPage() {
           </span>
         </div>
 
-        {/* 申請單列表 */}
-        <div className="bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-800 overflow-hidden overflow-x-auto">
-          <table className="w-full text-left border-collapse min-w-[900px]">
-            <thead>
-              <tr className="border-b border-zinc-200 dark:border-zinc-800 text-xs font-medium text-zinc-500 dark:text-zinc-400 bg-zinc-50/50 dark:bg-zinc-950/50">
-                <th className="px-5 py-3.5">申請時間</th>
-                <th className="px-5 py-3.5">活動名稱</th>
-                <th className="px-5 py-3.5">申請單位</th>
-                <th className="px-5 py-3.5">申請人</th>
-                <th className="px-5 py-3.5">狀態</th>
-                <th className="px-5 py-3.5 text-right">操作</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800 text-sm">
-              {requests.map((req) => (
-                <tr
-                  key={req.id}
-                  onClick={() => handleOpenModal(req)}
-                  className="hover:bg-zinc-50 dark:hover:bg-zinc-800/50 cursor-pointer transition-colors"
+        {/* 表格外框，包含表格與底部分頁列 */}
+        <div className="bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-800 overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse min-w-[900px]">
+              <thead>
+                <tr className="border-b border-zinc-200 dark:border-zinc-800 text-xs font-medium text-zinc-500 dark:text-zinc-400 bg-zinc-50/50 dark:bg-zinc-950/50">
+                  <th className="px-5 py-3.5">申請時間</th>
+                  <th className="px-5 py-3.5">活動名稱</th>
+                  <th className="px-5 py-3.5">申請單位</th>
+                  <th className="px-5 py-3.5">申請人</th>
+                  <th className="px-5 py-3.5">狀態</th>
+                  <th className="px-5 py-3.5 text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800 text-sm">
+                {paginatedRequests.map((req) => (
+                  <tr
+                    key={req.id}
+                    onClick={() => handleOpenModal(req)}
+                    className="hover:bg-zinc-50 dark:hover:bg-zinc-800/50 cursor-pointer transition-colors"
+                  >
+                    <td className="px-5 py-4 text-xs text-zinc-500 dark:text-zinc-400 font-mono">
+                      {new Date(req.created_at).toLocaleString('zh-TW', {
+                        year: '2-digit', 
+                        month: '2-digit',
+                        day: '2-digit',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </td>
+                    <td className="px-5 py-4 font-medium">{req.activity_name || '未填寫'}</td>
+                    <td className="px-5 py-4 text-zinc-600 dark:text-zinc-400">{req.department || '未填寫'}</td>
+                    <td className="px-5 py-4">{req.student_name}</td>
+                    <td className="px-5 py-4">
+                      <span className="inline-flex items-center gap-2 px-2.5 py-0.5 rounded-full text-xs font-medium border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950">
+                        <span className={`w-1.5 h-1.5 rounded-full ${getStatusDot(req.status)}`} />
+                        {req.status}
+                      </span>
+                    </td>
+                    <td className="px-5 py-4 text-right text-xs font-medium text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100">
+                      檢視 &rarr;
+                    </td>
+                  </tr>
+                ))}
+                {paginatedRequests.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="p-10 text-center text-sm text-zinc-400">
+                      目前沒有任何申請單。
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          {/* 分頁控制列 */}
+          {requests.length > 0 && (
+            <div className="flex flex-col sm:flex-row items-center justify-between px-5 py-3 border-t border-zinc-200 dark:border-zinc-800 bg-zinc-50/50 dark:bg-zinc-950/50 gap-4">
+              <div className="flex items-center gap-2 text-sm text-zinc-600 dark:text-zinc-400">
+                <span>每頁顯示</span>
+                <select
+                  value={rowsPerPage}
+                  onChange={(e) => {
+                    setRowsPerPage(Number(e.target.value));
+                    setCurrentPage(1); // 改變筆數時回到第一頁
+                  }}
+                  className="border border-zinc-300 dark:border-zinc-700 rounded-md bg-white dark:bg-zinc-900 px-2 py-1 focus:outline-none focus:border-zinc-500"
                 >
-                  <td className="px-5 py-4 text-xs text-zinc-500 dark:text-zinc-400 font-mono">
-                    {new Date(req.created_at).toLocaleString('zh-TW', {
-                      month: '2-digit',
-                      day: '2-digit',
-                      hour: '2-digit',
-                      minute: '2-digit',
-                    })}
-                  </td>
-                  <td className="px-5 py-4 font-medium">{req.activity_name || '未填寫'}</td>
-                  <td className="px-5 py-4 text-zinc-600 dark:text-zinc-400">{req.department || '未填寫'}</td>
-                  <td className="px-5 py-4">{req.student_name}</td>
-                  <td className="px-5 py-4">
-                    <span className="inline-flex items-center gap-2 px-2.5 py-0.5 rounded-full text-xs font-medium border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950">
-                      <span className={`w-1.5 h-1.5 rounded-full ${getStatusDot(req.status)}`} />
-                      {req.status}
-                    </span>
-                  </td>
-                  <td className="px-5 py-4 text-right text-xs font-medium text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100">
-                    檢視 &rarr;
-                  </td>
-                </tr>
-              ))}
-              {requests.length === 0 && (
-                <tr>
-                  <td colSpan={6} className="p-10 text-center text-sm text-zinc-400">
-                    目前沒有任何申請單。
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
+                  <option value={10}>10</option>
+                  <option value={25}>25</option>
+                  <option value={50}>50</option>
+                </select>
+                <span>筆</span>
+              </div>
+              
+              <div className="flex items-center gap-4">
+                <span className="text-sm text-zinc-600 dark:text-zinc-400">
+                  第 {currentPage} 頁，共 {totalPages} 頁
+                </span>
+                <div className="flex gap-2">
+                  <button
+                    onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                    disabled={currentPage === 1}
+                    className="px-3 py-1.5 text-sm border border-zinc-300 dark:border-zinc-700 rounded-md disabled:opacity-50 disabled:cursor-not-allowed hover:bg-zinc-100 dark:hover:bg-zinc-800 bg-white dark:bg-zinc-900 transition-colors"
+                  >
+                    上一頁
+                  </button>
+                  <button
+                    onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                    disabled={currentPage === totalPages}
+                    className="px-3 py-1.5 text-sm border border-zinc-300 dark:border-zinc-700 rounded-md disabled:opacity-50 disabled:cursor-not-allowed hover:bg-zinc-100 dark:hover:bg-zinc-800 bg-white dark:bg-zinc-900 transition-colors"
+                  >
+                    下一頁
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
@@ -342,7 +401,13 @@ export default function DashboardPage() {
                 <div>
                   <p className="text-xs text-zinc-500 mb-1">申請時間</p>
                   <p className="font-mono text-xs">
-                    {new Date(selectedRequest.created_at).toLocaleString('zh-TW')}
+                    {new Date(selectedRequest.created_at).toLocaleString('zh-TW', {
+                      year: '2-digit', 
+                      month: '2-digit',
+                      day: '2-digit',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
                   </p>
                 </div>
                 <div>
@@ -397,6 +462,7 @@ export default function DashboardPage() {
                         >
                           <span className="text-zinc-400 font-mono whitespace-nowrap">
                             {new Date(log.created_at).toLocaleString('zh-TW', {
+                              year: '2-digit', 
                               month: '2-digit',
                               day: '2-digit',
                               hour: '2-digit',
